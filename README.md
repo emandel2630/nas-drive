@@ -27,7 +27,10 @@ in `cache\` (limit configurable per drive, default 10 GB).
 
 ## Folder sync
 
-On the **Folder sync** tab, pair a folder on this PC (or in WSL) with a folder on the NAS:
+The **Folder sync** tab shows this whole PC on the left: your folders, disks and WSL. Tick a folder to keep it on the NAS;
+untick something inside it to leave that out. **Compare** lists what differs, side by side, with an arrow for each file
+(click it to skip that file). Nothing changes until you press **Synchronize**. Each ticked folder has its own
+**Settings...**: where it goes, how, when, and what to leave out.
 
 | How | What happens |
 | --- | --- |
@@ -35,8 +38,7 @@ On the **Folder sync** tab, pair a folder on this PC (or in WSL) with a folder o
 | Mirror | The NAS folder is kept identical, so files removed here are removed there. |
 | Two-way | Changes and removals travel both ways. If both sides changed, both versions are kept. |
 
-- The first run, and the first run after a change of settings, shows a **preview** and waits for your OK. A scheduled
-  run stops and asks if it would remove more than 20 files and over a quarter of the folder.
+- A schedule starts only after you have synchronized once by hand with the same settings. A scheduled run stops and asks if it would remove more than 20 files and over a quarter of the folder.
 - **Removed files** are moved to `_Removed by NasDrive` on the NAS (or `%LOCALAPPDATA%\NasDrive\removed` on the PC)
   and deleted after 30 days. An ordinary update of a file replaces the older version without keeping it.
 - **Left out by default:** `node_modules`, caches, build output, Python environments, system and temporary files.
@@ -54,9 +56,25 @@ code projects, where that would lose something.
 
 **Tidy NAS** sorts the top of the drive into a few folders (with undo) and finds clutter that is already there.
 
+### Changing settings from a script or an assistant
+
+With NasDrive running, `NasDrive.exe --ctl -` reads one JSON command from standard input and prints a JSON answer:
+
+```
+{"do":"list"}
+{"do":"add", "local":"C:\\Users\\me\\Pictures", "nas":"Photos\\Me", "mode":"copy", "everyMinutes":1440, "leaveOut":["*.iso","\\Raw\\"]}
+{"do":"set", "name":"Pictures", "mode":"mirror"}
+{"do":"compare", "name":"Pictures"}     {"do":"sync", "name":"Pictures"}     {"do":"remove", "name":"Pictures"}
+{"do":"folders", "folders":["Work","Personal","Archive"]}
+```
+
+`add` and `set` also take `code` (`main`, `skip`, `any`), `skipDev`, `skipSystem`, `maxFileMb` and `newName`. `remove` only
+forgets the sync, never files. `sync` is refused until you have pressed **Synchronize** once with the same settings, and
+whenever the removal warning applies. Only your own Windows account can use this.
+
 ### WSL
 
-Type `/home/me/folder` or `~/folder` as the folder to sync. Linux links and special files are skipped, and permissions are
+Tick folders under **Linux (WSL)**. Linux links and special files are skipped, and permissions are
 not kept. Connected drives also appear inside running distributions, `Z:` as `/mnt/z`; turn that off in the drive's settings.
 
 ## Test

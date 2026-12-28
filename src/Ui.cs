@@ -16,12 +16,25 @@ namespace NasDrive
         public const string AppName = "NasDrive";
 
         [STAThread]
-        static void Main(string[] argv)
+        static int Main(string[] argv)
+        {
+            int ctl = Array.IndexOf(argv, "--ctl");
+            if (ctl >= 0)
+            {
+                // "-" reads the command from standard input, which avoids quoting trouble.
+                string json = ctl + 1 < argv.Length ? argv[ctl + 1] : "-";
+                return Remote.Send(json == "-" ? Console.In.ReadToEnd() : json);
+            }
+            Run(argv);
+            return 0;
+        }
+
+        static void Run(string[] argv)
         {
             bool startHidden = Array.IndexOf(argv, "--tray") >= 0;
             bool first;
-            using (Mutex mutex = new Mutex(true, "NasDrive.SingleInstance", out first))
-            using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, "NasDrive.ShowWindow"))
+            using (Mutex mutex = new Mutex(true, "NasDrive.SingleInstance" + Paths.Instance, out first))
+            using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, "NasDrive.ShowWindow" + Paths.Instance))
             {
                 if (!first && Array.IndexOf(argv, "--render") < 0)
                 {
@@ -53,13 +66,28 @@ namespace NasDrive
                     job.Name = "Pictures"; job.Local = Path.GetTempPath().TrimEnd('\\'); job.DriveId = sample.Id; job.Remote = "Photos\\Pictures";
                     Snapshot(new SyncForm(job, cfg, true), Path.Combine(dir, "sync-edit.png"));
                     cfg.Syncs.Add(job);
-                    Snapshot(new SyncPanelPreview(cfg), Path.Combine(dir, "sync-tab.png"));
                     SyncPlan plan = new SyncPlan();
-                    SyncOp op = new SyncOp();
-                    op.Kind = OpKind.RemoveNas; op.Rel = "Old trip"; op.IsDir = true; op.Count = 12; op.Size = 5000000;
-                    plan.Ops.Add(op);
+                    FileEntry older = new FileEntry(), newer = new FileEntry();
+                    older.Size = 2100000; older.Time = new DateTime(2026, 5, 4).Ticks;
+                    newer.Size = 2400000; newer.Time = new DateTime(2026, 6, 1).Ticks;
+                    OpKind[] kinds = { OpKind.RemoveNas, OpKind.ToNas, OpKind.ToNas, OpKind.ToPc, OpKind.Conflict, OpKind.ToNas };
+                    string[] files = { "Old trip", "Beach\\IMG_0001.jpg", "Beach\\IMG_0002.jpg", "Edited\\cover.psd", "notes.txt", "screen recording.mov" };
+                    for (int i = 0; i < kinds.Length; i++)
+                    {
+                        SyncOp op = new SyncOp();
+                        op.Kind = kinds[i]; op.Rel = files[i]; op.Size = 2400000;
+                        if (i == 0) { op.IsDir = true; op.Count = 12; }
+                        if (i > 0 && i != 3) op.Pc = newer;
+                        if (i > 1 && i < 5) op.Nas = older;
+                        op.Skip = i == 5;
+                        plan.Ops.Add(op);
+                    }
+                    Skipped left = new Skipped();
+                    left.Rel = "site\\node_modules"; left.IsDir = true; left.Reason = "can be recreated by its tool";
+                    plan.Skipped.Add(left);
+                    plan.Unchanged = 1204;
                     plan.Removals = 12;
-                    Snapshot(new PlanForm(job, plan), Path.Combine(dir, "sync-plan.png"));
+                    Snapshot(new SyncPanelPreview(cfg, plan), Path.Combine(dir, "sync-tab.png"));
                     sample.Letter = "B"; // not a real drive, so these only show their layout
                     Snapshot(new SuggestForm(cfg, sample), Path.Combine(dir, "suggest.png"));
                     Snapshot(new TidyForm(cfg, sample), Path.Combine(dir, "tidy.png"));
@@ -81,6 +109,7 @@ namespace NasDrive
                 listener.IsBackground = true;
                 listener.Start();
 
+                Remote.Listen(form.Command);
                 if (!startHidden) form.ShowWindow();
                 form.AutoConnectAll();
                 Application.Run();
@@ -129,10 +158,12 @@ namespace NasDrive
     /// <summary>Only for --render.</summary>
     class SyncPanelPreview : Form
     {
-        public SyncPanelPreview(AppConfig cfg)
+        public SyncPanelPreview(AppConfig cfg, SyncPlan plan)
         {
-            Ui.Dialog(this, Program.AppName, 860, 300);
-            Controls.Add(new SyncPanel(cfg, new MountManager(), delegate { }));
+            Ui.Dialog(this, Program.AppName, Ui.Scale(1180), Ui.Scale(680));
+            SyncPanel p = new SyncPanel(cfg, new MountManager(), delegate { });
+            Controls.Add(p);
+            p.Sample(plan);
         }
     }
 
@@ -161,8 +192,9 @@ namespace NasDrive
             Font = SystemFonts.MessageBoxFont;
             AutoScaleMode = AutoScaleMode.Font;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(860, 420);
-            MinimumSize = new Size(560, 260);
+            Size area = Screen.PrimaryScreen.WorkingArea.Size;
+            ClientSize = new Size(Math.Min(Ui.Scale(1180), area.Width * 9 / 10), Math.Min(Ui.Scale(700), area.Height * 85 / 100));
+            MinimumSize = new Size(Math.Min(Ui.Scale(760), ClientSize.Width), Math.Min(Ui.Scale(420), ClientSize.Height));
 
             FlowLayoutPanel bar = new FlowLayoutPanel();
             bar.Dock = DockStyle.Top;
@@ -223,6 +255,7 @@ namespace NasDrive
             tabs.TabPages[0].Controls.Add(list);
             tabs.TabPages[0].Controls.Add(bar);
             tabs.TabPages[1].Controls.Add(syncs);
+            if (config.Drives.Count > 0) tabs.SelectedIndex = 1;
             Controls.Add(tabs);
             Controls.Add(bottom);
 
@@ -249,6 +282,22 @@ namespace NasDrive
             timer.Start();
 
             RefreshList();
+        }
+
+        /// <summary>Runs a command from outside on the window's own thread.</summary>
+        public Task<object> Command(Dictionary<string, object> q)
+        {
+            TaskCompletionSource<object> done = new TaskCompletionSource<object>();
+            BeginInvoke(new Action(async delegate
+            {
+                try
+                {
+                    if (exiting || ActiveForm != null && ActiveForm.Modal) throw new Exception("A NasDrive window is waiting for an answer. Close it first.");
+                    done.SetResult(await syncs.Command(q));
+                }
+                catch (Exception ex) { done.SetException(ex); }
+            }));
+            return done.Task;
         }
 
         DateTime nextWsl;

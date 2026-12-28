@@ -11,6 +11,9 @@ namespace NasDrive
 {
     static class Ui
     {
+        /// <summary>Sizes are written for a normal display; high-resolution ones have a taller system font.</summary>
+        public static int Scale(int n) { return Math.Max(n, n * SystemFonts.MessageBoxFont.Height / 16); }
+
         public static Button Button(string text, EventHandler click)
         {
             Button b = new Button();
@@ -152,311 +155,17 @@ namespace NasDrive
         }
     }
 
-    /// <summary>The "Folder sync" tab.</summary>
-    class SyncPanel : UserControl
-    {
-        class Live { public string Text; public CancellationTokenSource Cancel; public bool NeedsOk; public DateTime NotBefore; }
-
-        readonly AppConfig config;
-        readonly MountManager manager;
-        readonly Action<string, string> notify;
-        readonly ListView list = Ui.List("Name", 120, "On this PC", 200, "On the NAS", 180, "How", 65, "Status", 250);
-        readonly Dictionary<string, Live> live = new Dictionary<string, Live>();
-        readonly SemaphoreSlim one = new SemaphoreSlim(1);
-        readonly Button edit, remove, run, stop;
-
-        public SyncPanel(AppConfig cfg, MountManager mgr, Action<string, string> notifyUser)
-        {
-            config = cfg; manager = mgr; notify = notifyUser;
-            Dock = DockStyle.Fill;
-            list.MultiSelect = false;
-            edit = Ui.Button("Edit...", delegate { EditJob(); });
-            remove = Ui.Button("Remove", delegate { RemoveJob(); });
-            run = Ui.Button("Sync now", delegate { Start(Selected(), true); });
-            stop = Ui.Button("Stop", delegate { SyncJob j = Selected(); if (j != null && Get(j).Cancel != null) Get(j).Cancel.Cancel(); });
-            Controls.Add(list);
-            Controls.Add(Ui.Bar(DockStyle.Top, Ui.Button("Add...", delegate { AddJob(new SyncJob()); }), edit, remove, run, stop,
-                Ui.Button("Suggestions...", delegate { Suggest(); }), Ui.Button("Tidy NAS...", delegate { Tidy(); })));
-            list.SelectedIndexChanged += delegate { Buttons(); };
-            list.DoubleClick += delegate { EditJob(); };
-            Fill();
-        }
-
-        Live Get(SyncJob j)
-        {
-            Live l;
-            if (!live.TryGetValue(j.Id, out l)) live[j.Id] = l = new Live();
-            return l;
-        }
-
-        SyncJob Selected() { return list.SelectedItems.Count == 0 ? null : (SyncJob)list.SelectedItems[0].Tag; }
-        DriveConfig Drive(SyncJob j) { return config.Drives.Find(delegate(DriveConfig d) { return d.Id == j.DriveId; }); }
-        bool Connected(DriveConfig d) { return d != null && manager.Get(d.Id).Status == DriveStatus.Connected; }
-        public bool AnyRunning { get { foreach (Live l in live.Values) if (l.Cancel != null) return true; return false; } }
-        public void StopAll() { foreach (Live l in live.Values) if (l.Cancel != null) l.Cancel.Cancel(); }
-
-        public bool UsesDrive(DriveConfig d) { return config.Syncs.Exists(delegate(SyncJob j) { return j.DriveId == d.Id; }); }
-
-        void Fill()
-        {
-            SyncJob keep = Selected();
-            list.Items.Clear();
-            foreach (SyncJob j in config.Syncs)
-            {
-                DriveConfig d = Drive(j);
-                ListViewItem it = new ListViewItem(new string[] { j.Name, j.Local, (d == null ? "?:" : d.Letter + ":") + "\\" + j.Remote, j.ModeLabel, "" });
-                it.Tag = j;
-                it.Selected = j == keep;
-                list.Items.Add(it);
-            }
-            Refresh2();
-        }
-
-        void Refresh2()
-        {
-            foreach (ListViewItem it in list.Items)
-            {
-                SyncJob j = (SyncJob)it.Tag;
-                Live l = Get(j);
-                string s = l.Text ?? j.LastResult ?? (j.Approved ? "Not run yet" : "Press Sync now to see a preview");
-                if (it.SubItems[4].Text != s) it.SubItems[4].Text = s;
-            }
-            Buttons();
-        }
-
-        void Buttons()
-        {
-            SyncJob j = Selected();
-            bool busy = j != null && Get(j).Cancel != null;
-            edit.Enabled = remove.Enabled = run.Enabled = j != null && !busy;
-            stop.Enabled = busy;
-        }
-
-        public void AddJob(SyncJob j)
-        {
-            if (config.Drives.Count == 0) { Ui.Tell(this, "Add a NAS drive on the Drives tab first."); return; }
-            using (SyncForm f = new SyncForm(j, config, true))
-            {
-                if (f.ShowDialog(this) != DialogResult.OK) return;
-                config.Syncs.Add(j);
-                Store.Save(config);
-                Fill();
-                list.Items[list.Items.Count - 1].Selected = true;
-                Start(j, true);
-            }
-        }
-
-        void EditJob()
-        {
-            SyncJob j = Selected();
-            if (j == null || Get(j).Cancel != null) return;
-            using (SyncForm f = new SyncForm(j, config, false))
-            {
-                if (f.ShowDialog(this) != DialogResult.OK) return;
-                Get(j).NeedsOk = false;
-                Store.Save(config);
-                Fill();
-            }
-        }
-
-        void RemoveJob()
-        {
-            SyncJob j = Selected();
-            if (j == null || !Ui.Ask(this, "Stop syncing \"" + j.Name + "\"? The files on this PC and on the NAS stay where they are.")) return;
-            config.Syncs.Remove(j);
-            SyncEngine.ForgetState(j);
-            Store.Save(config);
-            Fill();
-        }
-
-        void Suggest()
-        {
-            DriveConfig d = config.Drives.Find(Connected);
-            if (d == null) { Ui.Tell(this, "Connect a NAS drive first."); return; }
-            SyncJob add;
-            using (SuggestForm f = new SuggestForm(config, d)) { f.ShowDialog(this); add = f.Chosen; }
-            if (add != null) AddJob(add);
-        }
-
-        void Tidy()
-        {
-            DriveConfig d = config.Drives.Find(Connected);
-            if (d == null) { Ui.Tell(this, "Connect a NAS drive first."); return; }
-            if (AnyRunning) { Ui.Tell(this, "Wait for the running sync to finish first."); return; }
-            using (TidyForm f = new TidyForm(config, d)) f.ShowDialog(this);
-        }
-
-        /// <summary>Called every few seconds: starts syncs that are due.</summary>
-        public void Tick()
-        {
-            Refresh2();
-            // A dialog may be moving files around; let it finish first.
-            if (Form.ActiveForm != null && Form.ActiveForm.Modal) return;
-            foreach (SyncJob j in config.Syncs)
-                if (j.EveryMinutes > 0 && j.Approved && !Get(j).NeedsOk && Get(j).Cancel == null && Connected(Drive(j)) &&
-                    DateTime.UtcNow >= Get(j).NotBefore &&
-                    DateTime.UtcNow.Ticks - j.LastRun >= j.EveryMinutes * TimeSpan.TicksPerMinute) Start(j, false);
-        }
-
-        async void Start(SyncJob j, bool asked)
-        {
-            if (j == null || Get(j).Cancel != null) return;
-            DriveConfig d = Drive(j);
-            if (!Connected(d))
-            {
-                if (asked) Ui.Tell(this, "The NAS drive for this sync is not connected.");
-                return;
-            }
-            Live l = Get(j);
-            CancellationTokenSource cancel = l.Cancel = new CancellationTokenSource();
-            l.Text = "Waiting...";
-            Refresh2();
-            string root = Ui.Root(d), result = null;
-            bool held = false, finished = false;
-            Action<string> progress = delegate(string s) { l.Text = s; };
-            try
-            {
-                await one.WaitAsync(cancel.Token);
-                held = true;
-                string distro = Wsl.Distro(j.Local);
-                if (!asked && distro != null && !await Task.Run(delegate { return Wsl.IsRunning(distro); }))
-                {
-                    // Opening the folder would start Linux just for this; wait until it is in use.
-                    l.NotBefore = DateTime.UtcNow.AddMinutes(5);
-                    return;
-                }
-                SyncPlan p = await Task.Run(delegate { return SyncEngine.Plan(j, Fs.Join(root, j.Remote), cancel.Token, progress); });
-                if (asked && (!j.Approved || p.Warning != null))
-                {
-                    l.Text = "Waiting for your OK";
-                    Refresh2();
-                    using (PlanForm f = new PlanForm(j, p))
-                        if (f.ShowDialog(this) != DialogResult.OK) { l.Text = null; return; }
-                    j.Approved = true;
-                    l.NeedsOk = false;
-                }
-                else if (p.Warning != null)
-                {
-                    l.NeedsOk = true;
-                    result = "Paused: " + p.Warning + " Press Sync now to review.";
-                    notify(j.Name, p.Warning + " Nothing was changed. Open NasDrive to review.");
-                    return;
-                }
-                SyncResult r = await Task.Run(delegate { return SyncEngine.Execute(j, p, Fs.Join(root, Holding.FolderName), cancel.Token, progress); });
-                finished = !r.Cancelled;
-                List<string> problems = new List<string>(p.Errors);
-                problems.AddRange(r.Errors);
-                result = (r.Cancelled ? "Stopped" : "Done") + " " + DateTime.Now.ToString("g") + ", " + r.Done + " changed" +
-                    (problems.Count > 0 ? ", " + problems.Count + " problem(s), see log" : "");
-                Log(j, p, r, problems);
-                if (problems.Count > 0 && asked) Ui.Tell(this, "\"" + j.Name + "\" finished with " + problems.Count + " problem(s):\n\n" +
-                    string.Join("\n", problems.GetRange(0, Math.Min(12, problems.Count))));
-            }
-            catch (OperationCanceledException) { result = "Stopped " + DateTime.Now.ToString("g"); }
-            catch (Exception ex)
-            {
-                result = cancel.IsCancellationRequested ? "Stopped " + DateTime.Now.ToString("g") : "Error: " + Ui.Message(ex);
-                if (asked && !cancel.IsCancellationRequested) Ui.Tell(this, "\"" + j.Name + "\" could not run:\n\n" + Ui.Message(ex));
-            }
-            finally
-            {
-                if (held) one.Release();
-                l.Cancel = null;
-                l.Text = null;
-                if (result != null)
-                {
-                    j.LastResult = result;
-                    if (finished || !asked) j.LastRun = DateTime.UtcNow.Ticks;
-                    Store.Save(config);
-                }
-                if (!IsDisposed) Refresh2();
-            }
-        }
-
-        static void Log(SyncJob j, SyncPlan p, SyncResult r, List<string> problems)
-        {
-            if (p.Ops.Count == 0 && problems.Count == 0) return;
-            try
-            {
-                string file = Path.Combine(Paths.Logs, "sync-" + SyncEngine.SafeName(j.Name) + ".log");
-                if (File.Exists(file) && new FileInfo(file).Length > 5000000) File.Delete(file);
-                using (StreamWriter w = new StreamWriter(file, true))
-                {
-                    w.WriteLine("== " + DateTime.Now.ToString("s") + "  planned " + p.Ops.Count + ", done " + r.Done + ", failed " + r.Failed);
-                    foreach (SyncOp o in p.Ops) w.WriteLine(o.Label + "\t" + o.Rel);
-                    foreach (string e in problems) w.WriteLine("PROBLEM\t" + e);
-                }
-            }
-            catch (Exception) { }
-        }
-    }
-
-    /// <summary>Shows what a sync would do before it does it.</summary>
-    class PlanForm : Form
-    {
-        const int Limit = 3000;
-
-        public PlanForm(SyncJob j, SyncPlan p)
-        {
-            Ui.Dialog(this, "Preview: " + j.Name, 820, 500);
-            TabControl tabs = new TabControl();
-            tabs.Dock = DockStyle.Fill;
-
-            ListView ops = Ui.List("What", 170, "File or folder", 500, "Size", 90);
-            ops.BeginUpdate();
-            for (int i = 0; i < p.Ops.Count && i < Limit; i++)
-            {
-                SyncOp o = p.Ops[i];
-                ListViewItem it = new ListViewItem(new string[] { o.Label, o.Rel + (o.IsDir ? "\\  (" + o.Count + " files)" : ""), Fs.SizeText(o.Size) });
-                if (o.Kind == OpKind.RemoveNas || o.Kind == OpKind.RemovePc) it.ForeColor = Color.Firebrick;
-                ops.Items.Add(it);
-            }
-            if (p.Ops.Count > Limit) ops.Items.Add("... and " + (p.Ops.Count - Limit) + " more");
-            ops.EndUpdate();
-            ListView skipped = Ui.List("Left out", 420, "Why", 340);
-            skipped.BeginUpdate();
-            for (int i = 0; i < p.Skipped.Count && i < Limit; i++)
-                skipped.Items.Add(new ListViewItem(new string[] { p.Skipped[i].Rel + (p.Skipped[i].IsDir ? "\\" : ""), p.Skipped[i].Reason }));
-            foreach (string e in p.Errors) skipped.Items.Add(new ListViewItem(new string[] { e, "could not be read" }));
-            skipped.EndUpdate();
-
-            tabs.TabPages.Add("Changes (" + p.Ops.Count + ")");
-            tabs.TabPages.Add("Left out (" + (p.Skipped.Count + p.Errors.Count) + ")");
-            tabs.TabPages[0].Controls.Add(ops);
-            tabs.TabPages[1].Controls.Add(skipped);
-
-            Label top = new Label();
-            top.Dock = DockStyle.Top;
-            top.AutoSize = true;
-            top.MaximumSize = new Size(800, 0);
-            top.Padding = new Padding(8);
-            top.Text = p.Summary() + "." + (p.Warning == null ? "" : "\n" + p.Warning + " Check that this is what you want.") +
-                (p.Removals == 0 ? "" : "\nRemoved files wait " + Holding.KeepDays + " days in \"" + Holding.FolderName + "\" before they are deleted.");
-            if (p.Warning != null) top.ForeColor = Color.Firebrick;
-
-            Button ok = Ui.Button("Run sync", null), cancel = Ui.Button("Cancel", null);
-            ok.DialogResult = DialogResult.OK;
-            cancel.DialogResult = DialogResult.Cancel;
-            CancelButton = cancel;
-            Controls.Add(tabs);
-            Controls.Add(top);
-            Controls.Add(Ui.Bar(DockStyle.Bottom, ok, cancel));
-        }
-    }
-
     class SyncForm : Form
     {
-        static readonly string[] Modes = { "copy", "mirror", "twoway" };
         static readonly string[] ModeNames = { "Copy to the NAS", "Mirror to the NAS", "Two-way sync" };
         static readonly string[] ModeHelp = {
             "New and changed files go to the NAS. Nothing is ever removed from it, so you can free up space here later.",
             "The NAS folder is kept identical to this one: files you remove here are removed there too (held for 30 days).",
             "Changes on either side go to the other, including removals. If both changed, both versions are kept." };
-        static readonly string[] Gits = { "main", "skip", "any" };
         static readonly string[] GitNames = {
             "Only while on the main branch", "Leave out code projects", "Copy whatever is checked out" };
         static readonly int[] Minutes = { 0, 15, 60, 360, 1440 };
-        static readonly string[] Times = { "Only when I press Sync now", "Every 15 minutes", "Every hour", "Every 6 hours", "Every day" };
+        static readonly string[] Times = { "Only when I press Synchronize", "Every 15 minutes", "Every hour", "Every 6 hours", "Every day" };
 
         readonly SyncJob job;
         readonly AppConfig config;
@@ -532,8 +241,8 @@ namespace NasDrive
             remote.Text = j.Remote;
             drive.SelectedIndex = config.Drives.Count == 0 ? -1 : Math.Max(0, config.Drives.FindIndex(delegate(DriveConfig d) { return d.Id == j.DriveId; }));
             mode.SelectedIndexChanged += delegate { help.Text = ModeHelp[mode.SelectedIndex]; };
-            mode.SelectedIndex = Math.Max(0, Array.IndexOf(Modes, j.Mode));
-            git.SelectedIndex = Math.Max(0, Array.IndexOf(Gits, j.GitMode));
+            mode.SelectedIndex = Math.Max(0, Array.IndexOf(SyncRules.Modes, j.Mode));
+            git.SelectedIndex = Math.Max(0, Array.IndexOf(SyncRules.Gits, j.GitMode));
             every.SelectedIndex = Math.Max(0, Array.IndexOf(Minutes, j.EveryMinutes));
             dev.Checked = j.SkipDev;
             system.Checked = j.SkipSystem;
@@ -589,52 +298,23 @@ namespace NasDrive
                 if (f.ShowDialog(this) == DialogResult.OK) exclude.Lines = f.Result.ToArray();
         }
 
-        bool Fail(Control c, string message)
-        {
-            Ui.Tell(this, message);
-            c.Focus();
-            return false;
-        }
-
         bool Apply()
         {
-            string l = FromWsl(local.Text.Trim()).TrimEnd('\\'), n = name.Text.Trim(), r = remote.Text.Trim().Replace('/', '\\').Trim('\\');
-            bool wsl = Wsl.IsWslPath(l);
-            if (l.Length < 4 || l[1] != ':' && !wsl || wsl && l.Split('\\').Length < 6 || !Directory.Exists(l))
-                return Fail(local, "Choose an existing folder on this PC or in WSL (not a whole disk).");
-            l = Path.GetFullPath(l);
-            if (n.Length == 0) return Fail(name, "Give this sync a name.");
-            if (config.Syncs.Exists(delegate(SyncJob o) { return o.Id != job.Id && string.Equals(o.Name, n, StringComparison.OrdinalIgnoreCase); }))
-                return Fail(name, "Another sync already uses that name.");
-            if (drive.SelectedIndex < 0) return Fail(drive, "Choose a NAS drive.");
-            DriveConfig d = config.Drives[drive.SelectedIndex];
-            if (r.Length == 0) return Fail(remote, "Enter a folder on the NAS. Syncing into the top of the drive would mix everything together.");
-            foreach (string part in r.Split('\\'))
-                if (part.Trim().Length == 0 || part != part.Trim() || part.EndsWith(".") || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || Junk.IsSystemDir(part))
-                    return Fail(remote, "\"" + part + "\" cannot be used as a folder name on the NAS.");
-            foreach (DriveConfig x in config.Drives)
-                if (!wsl && string.Equals(l.Substring(0, 1), x.Letter, StringComparison.OrdinalIgnoreCase))
-                    return Fail(local, "That folder is on the NAS already. Choose a folder on this PC.");
-            foreach (SyncJob o in config.Syncs)
-                if (o.Id != job.Id && o.DriveId == d.Id && (Advisor.Inside(o.Remote, r) || Advisor.Inside(r, o.Remote)))
-                    return Fail(remote, "\"" + o.Name + "\" already uses that place on the NAS. Two syncs in one folder would undo each other.");
-
-            string m = Modes[mode.SelectedIndex];
-            if (!string.Equals(job.Local, l, StringComparison.OrdinalIgnoreCase) || job.DriveId != d.Id || job.Mode != m ||
-                !string.Equals(job.Remote, r, StringComparison.OrdinalIgnoreCase)) SyncEngine.ForgetState(job);
-            job.Local = l;
-            job.Name = n;
-            job.DriveId = d.Id;
-            job.Remote = r;
-            job.Mode = m;
-            job.GitMode = Gits[git.SelectedIndex];
-            job.EveryMinutes = Minutes[every.SelectedIndex];
-            job.SkipDev = dev.Checked;
-            job.SkipSystem = system.Checked;
-            job.MaxFileMb = (int)max.Value;
-            job.Exclude = new List<string>();
-            foreach (string x in exclude.Lines) if (x.Trim().Length > 0) job.Exclude.Add(x.Trim());
-            job.Approved = false; // new rules, new preview
+            SyncJob e = SyncRules.Clone(job);
+            e.Local = FromWsl(local.Text.Trim());
+            e.Name = name.Text;
+            e.DriveId = drive.SelectedIndex < 0 ? null : config.Drives[drive.SelectedIndex].Id;
+            e.Remote = remote.Text;
+            e.Mode = SyncRules.Modes[mode.SelectedIndex];
+            e.GitMode = SyncRules.Gits[git.SelectedIndex];
+            e.EveryMinutes = Minutes[every.SelectedIndex];
+            e.SkipDev = dev.Checked;
+            e.SkipSystem = system.Checked;
+            e.MaxFileMb = (int)max.Value;
+            e.Exclude = new List<string>(exclude.Lines);
+            string error = SyncRules.Check(e, config);
+            if (error != null) { Ui.Tell(this, error); return false; }
+            SyncRules.Commit(job, e);
             return true;
         }
     }

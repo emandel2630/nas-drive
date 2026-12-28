@@ -15,8 +15,30 @@ namespace NasDrive
     /// <summary>A small, fixed set of top-level folders, and a guess at where something belongs.</summary>
     public static class Organizer
     {
-        public static readonly string[] Categories = {
+        static readonly string[] BuiltIn = {
             "Documents", "Records", "School", "Work", "Projects", "Photos", "Music", "Videos", "Archive" };
+
+        public static string[] Categories = BuiltIn;
+
+        /// <summary>Sorts into the user's own top-level folders instead of the built-in set.</summary>
+        public static void Use(List<string> folders)
+        {
+            Categories = folders == null || folders.Count == 0 ? BuiltIn : folders.ToArray();
+        }
+
+        // What to use when the user's folders do not include the built-in name.
+        static readonly string[] Alternatives = {
+            "Documents Personal Writing", "Records Personal Documents", "School Education", "Work", "Projects Code", "Photos Pictures",
+            "Music", "Videos Movies Pictures" };
+
+        static string Own(string category)
+        {
+            if (category == null) return null;
+            foreach (string a in Alternatives)
+                if (a.Split(' ')[0] == category)
+                    foreach (string n in a.Split(' ')) if (Array.IndexOf(Categories, n) >= 0) return n;
+            return Array.IndexOf(Categories, category) >= 0 ? category : null;
+        }
 
         // First match wins, so the specific ones come first.
         static readonly string[][] Words = {
@@ -58,15 +80,15 @@ namespace NasDrive
                 name.ToLowerInvariant().Split(new char[] { ' ', '_', '.', '(', ')', ',' }, StringSplitOptions.RemoveEmptyEntries));
             foreach (string[] w in Words)
                 foreach (string k in w[1].Split(' '))
-                    if (words.Contains(k)) return w[0];
-            return isDir ? null : ForType(name);
+                    if (words.Contains(k)) return Own(w[0]);
+            return isDir ? null : Own(ForType(name));
         }
 
         public static string SuggestRemote(string localFolder, string category)
         {
             string name = Path.GetFileName(localFolder.TrimEnd('\\'));
             if (name.Length == 0) name = "Disk " + localFolder.Substring(0, 1);
-            category = category ?? Guess(name, true) ?? "Archive";
+            category = category ?? Guess(name, true) ?? (Array.IndexOf(Categories, "Archive") >= 0 ? "Archive" : Categories[0]);
             // "Documents\Documents" helps nobody; name it after the PC instead.
             if (string.Equals(name, category, StringComparison.OrdinalIgnoreCase)) name = Environment.MachineName;
             return category + "\\" + name;
@@ -385,7 +407,7 @@ namespace NasDrive
             s.Types = string.Join(" ", names);
 
             s.Remote = Organizer.SuggestRemote(folder, Organizer.Guess(Path.GetFileName(folder), true) ??
-                (names.Count > 0 ? Organizer.ForType("x" + names[0]) : null));
+                (names.Count > 0 ? Organizer.Guess("x" + names[0], false) : null));
             if (s.Files == 0) Say(s, "no", "nothing here but clutter");
             else if (s.OnNasFiles == s.Files) Say(s, "no", "already on the NAS");
             else if (programs * 2 > s.Size) Say(s, "no", "mostly programs and installers, which can be downloaded again");

@@ -64,6 +64,39 @@ static partial class SyncTests
             Wsl.ToWindows("D:\\a") == "D:\\a" && Wsl.Distro("\\\\wsl.localhost\\Ubuntu\\home") == "Ubuntu" && Wsl.Distro("C:\\x") == null);
         Check("only a local disk has a bin", !SpaceSaver.HasBin("\\\\wsl.localhost\\Ubuntu\\home") && SpaceSaver.HasBin("C:\\x"));
 
+        AppConfig rules = new AppConfig();
+        DriveConfig drive = new DriveConfig();
+        drive.Letter = "B";
+        rules.Drives.Add(drive);
+        SyncJob n = new SyncJob();
+        n.Name = "x"; n.Local = mine; n.DriveId = drive.Id; n.Remote = "Photos/mine/";
+        Check("settings accepted and tidied", SyncRules.Check(n, rules) == null && n.Remote == "Photos\\mine", SyncRules.Check(n, rules));
+        rules.Syncs.Add(n);
+        foreach (string bad in new string[] { "", "..\\up", "a\\..\\b", "Photos", "Photos\\mine\\deeper", "#recycle\\x", "a:b" })
+        {
+            SyncJob o = SyncRules.Clone(n);
+            o.Id = "other"; o.Name = "y"; o.Remote = bad;
+            Check("NAS place refused: " + bad, SyncRules.Check(o, rules) != null);
+        }
+        n.Approved = true;
+        SyncJob e = SyncRules.Clone(n);
+        e.EveryMinutes = 60;
+        SyncRules.Commit(n, e);
+        Check("a new schedule needs no new look", n.Approved && n.EveryMinutes == 60);
+        e = SyncRules.Clone(n);
+        e.Mode = "mirror";
+        SyncRules.Commit(n, e);
+        Check("a new mode does", !n.Approved);
+        SyncRules.LeaveOut(n, "sub", true);
+        SyncRules.LeaveOut(n, "app\\deep", true);
+        Check("unticking leaves out", SyncRules.IsLeftOut(n, "sub\\below") && SyncRules.IsLeftOut(n, "app\\deep") && !SyncRules.IsLeftOut(n, "app") &&
+            string.Join("|", n.Exclude) == "\\sub\\|app\\deep\\", string.Join("|", n.Exclude));
+        SyncRules.LeaveOut(n, "app\\deep", false);
+        Check("ticking brings back", !SyncRules.IsLeftOut(n, "app\\deep") && SyncRules.IsLeftOut(n, "sub"));
+        Organizer.Use(new List<string>(new string[] { "Pictures", "Personal", "Archive" }));
+        Check("the user's own folders are used", Organizer.Guess("trip.jpg", false) == "Pictures" && Organizer.Guess("Tax 2025", true) == "Personal" && Organizer.Guess("Songs", true) == null);
+        Organizer.Use(null);
+
         List<Suggestion> l = new List<Suggestion>();
         l.Add(s);
         Check("answer applied, nonsense ignored", Advisor.ApplyAnswer(l, "Sure:\n[{\"id\":0,\"verdict\":\"no\",\"reason\":\"r\",\"category\":\"..\\\\evil\"},{\"id\":9,\"verdict\":\"yes\"},{\"id\":0,\"verdict\":\"delete\"},5]") == 1 &&

@@ -43,6 +43,8 @@ namespace NasDrive
             Exclude = new List<string>();
         }
 
+        public object Copy() { return MemberwiseClone(); }
+
         public string ModeLabel
         {
             get { return Mode == "mirror" ? "Mirror" : Mode == "twoway" ? "Two-way" : "Copy"; }
@@ -62,6 +64,8 @@ namespace NasDrive
         public FileEntry Pc, Nas;
         /// <summary>The copy being replaced did not come from this sync, so set it aside first.</summary>
         public bool KeepOld;
+        /// <summary>The user clicked this one away in the comparison.</summary>
+        public bool Skip;
 
         public string Label
         {
@@ -103,6 +107,93 @@ namespace NasDrive
             if (both > 0) s.Append(", " + both + " changed on both sides");
             s.Append(", " + Unchanged + " already up to date");
             return s.ToString();
+        }
+    }
+
+    /// <summary>Checks and applies the settings of a sync, whether they come from a form or from a command.</summary>
+    public static class SyncRules
+    {
+        public static readonly string[] Modes = { "copy", "mirror", "twoway" };
+        public static readonly string[] Gits = { "main", "skip", "any" };
+
+        public static SyncJob Clone(SyncJob j)
+        {
+            SyncJob c = (SyncJob)j.Copy();
+            c.Exclude = new List<string>(j.Exclude);
+            return c;
+        }
+
+        /// <summary>Tidies the values in place. Returns what is wrong, or null.</summary>
+        public static string Check(SyncJob j, AppConfig config)
+        {
+            j.Local = (j.Local ?? "").Trim().TrimEnd('\\');
+            j.Name = (j.Name ?? "").Trim();
+            j.Remote = (j.Remote ?? "").Trim().Replace('/', '\\').Trim('\\');
+            bool wsl = Wsl.IsWslPath(j.Local);
+            if (j.Local.Length < 4 || j.Local[1] != ':' && !wsl || wsl && j.Local.Split('\\').Length < 6 || !Directory.Exists(j.Local))
+                return "Choose an existing folder on this PC or in WSL (not a whole disk).";
+            j.Local = Path.GetFullPath(j.Local);
+            if (j.Name.Length == 0) return "Give this sync a name.";
+            if (config.Syncs.Exists(delegate(SyncJob o) { return o.Id != j.Id && string.Equals(o.Name, j.Name, StringComparison.OrdinalIgnoreCase); }))
+                return "Another sync already uses the name \"" + j.Name + "\".";
+            if (!config.Drives.Exists(delegate(DriveConfig d) { return d.Id == j.DriveId; })) return "Choose a NAS drive.";
+            if (j.Remote.Length == 0) return "Enter a folder on the NAS. Syncing into the top of the drive would mix everything together.";
+            foreach (string part in j.Remote.Split('\\'))
+                if (part.Trim().Length == 0 || part != part.Trim() || part.EndsWith(".") || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || Junk.IsSystemDir(part))
+                    return "\"" + part + "\" cannot be used as a folder name on the NAS.";
+            foreach (DriveConfig x in config.Drives)
+                if (!wsl && string.Equals(j.Local.Substring(0, 1), x.Letter, StringComparison.OrdinalIgnoreCase))
+                    return "That folder is on the NAS already. Choose a folder on this PC.";
+            foreach (SyncJob o in config.Syncs)
+                if (o.Id != j.Id && o.DriveId == j.DriveId && (Advisor.Inside(o.Remote, j.Remote) || Advisor.Inside(j.Remote, o.Remote)))
+                    return "\"" + o.Name + "\" already uses that place on the NAS. Two syncs in one folder would undo each other.";
+            if (Array.IndexOf(Modes, j.Mode) < 0) return "The mode must be copy, mirror or twoway.";
+            if (Array.IndexOf(Gits, j.GitMode) < 0) return "The rule for code projects must be main, skip or any.";
+            if (j.EveryMinutes < 0 || j.MaxFileMb < 0) return "Numbers cannot be negative.";
+            if (j.EveryMinutes > 0 && j.EveryMinutes < 5) j.EveryMinutes = 5;
+            j.Exclude = (j.Exclude ?? new List<string>()).ConvertAll(delegate(string x) { return (x ?? "").Trim(); });
+            j.Exclude.RemoveAll(delegate(string x) { return x.Length == 0; });
+            return null;
+        }
+
+        static string Pair(SyncJob j) { return (j.Local + "|" + j.DriveId + "|" + j.Remote).ToLowerInvariant() + "|" + j.Mode; }
+        static string Rules(SyncJob j)
+        {
+            return Pair(j) + "|" + j.GitMode + "|" + j.SkipDev + "|" + j.SkipSystem + "|" + j.MaxFileMb + "|" + string.Join("\n", j.Exclude);
+        }
+
+        /// <summary>Copies checked settings into the live sync. New rules need a new look before they run unattended.</summary>
+        public static void Commit(SyncJob j, SyncJob e)
+        {
+            if (Pair(j) != Pair(e)) SyncEngine.ForgetState(j);
+            if (Rules(j) != Rules(e)) j.Approved = false;
+            j.Local = e.Local; j.Name = e.Name; j.DriveId = e.DriveId; j.Remote = e.Remote; j.Mode = e.Mode;
+            j.GitMode = e.GitMode; j.SkipDev = e.SkipDev; j.SkipSystem = e.SkipSystem; j.Exclude = e.Exclude;
+            j.MaxFileMb = e.MaxFileMb; j.EveryMinutes = e.EveryMinutes;
+        }
+
+        // ---- leaving out subfolders ---------------------------------------
+
+        static bool Names(string rule, string rel)
+        {
+            string r = rule.Replace('/', '\\');
+            return r.EndsWith("\\") && r.TrimEnd('\\').Contains("\\") && string.Equals(r.Trim('\\'), rel, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>True if this subfolder, or one above it, was left out by name.</summary>
+        public static bool IsLeftOut(SyncJob j, string rel)
+        {
+            for (string d = rel; d.Length > 0; d = Fs.Parent(d))
+                if (j.Exclude.Exists(delegate(string x) { return Names(x, d); })) return true;
+            return false;
+        }
+
+        public static void LeaveOut(SyncJob j, string rel, bool leaveOut)
+        {
+            for (string d = rel; d.Length > 0; d = Fs.Parent(d)) j.Exclude.RemoveAll(delegate(string x) { return Names(x, d); });
+            // A top-level folder keeps a leading "\" so that it does not match folders of that name elsewhere.
+            if (leaveOut) j.Exclude.Add((rel.Contains("\\") ? "" : "\\") + rel + "\\");
+            j.Approved = false;
         }
     }
 

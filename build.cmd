@@ -11,7 +11,7 @@ if not exist "%ROOT%dist" mkdir "%ROOT%dist"
 
 "%CSC%" /nologo /target:winexe /optimize+ "/out:%ROOT%dist\NasDrive.exe" "/win32manifest:%ROOT%src\app.manifest" "/win32icon:%ROOT%src\app.ico" ^
   /r:System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll,System.Web.Extensions.dll,System.Security.dll,System.IO.Compression.dll,System.IO.Compression.FileSystem.dll ^
-  "%ROOT%src\Core.cs" "%ROOT%src\Files.cs" "%ROOT%src\Filter.cs" "%ROOT%src\Sync.cs" "%ROOT%src\Wsl.cs" "%ROOT%src\Smart.cs" "%ROOT%src\Rclone.cs" "%ROOT%src\Ui.cs" "%ROOT%src\SyncUi.cs" "%ROOT%src\SmartUi.cs"
+  "%ROOT%src\Core.cs" "%ROOT%src\Files.cs" "%ROOT%src\Filter.cs" "%ROOT%src\Sync.cs" "%ROOT%src\Wsl.cs" "%ROOT%src\Smart.cs" "%ROOT%src\Rclone.cs" "%ROOT%src\Ui.cs" "%ROOT%src\SyncUi.cs" "%ROOT%src\SyncPanel.cs" "%ROOT%src\Control.cs" "%ROOT%src\SmartUi.cs"
 if errorlevel 1 (exit /b 1)
 echo Built dist\NasDrive.exe
 

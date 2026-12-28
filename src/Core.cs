@@ -85,13 +85,19 @@ namespace NasDrive
     {
         public List<DriveConfig> Drives { get; set; }
         public List<SyncJob> Syncs { get; set; }
+        /// <summary>The top-level folders to sort things into; null for the built-in set.</summary>
+        public List<string> NasFolders { get; set; }
         public AppConfig() { Drives = new List<DriveConfig>(); Syncs = new List<SyncJob>(); }
     }
 
     public static class Paths
     {
-        public static readonly string Root = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NasDrive");
+        /// <summary>For testing: a second copy with its own settings, apart from the installed one.</summary>
+        static readonly string TestHome = Environment.GetEnvironmentVariable("NASDRIVE_HOME");
+        public static readonly string Root = string.IsNullOrEmpty(TestHome) ? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NasDrive") : TestHome;
+        /// <summary>Added to system-wide names so that such a copy does not talk to the installed one.</summary>
+        public static readonly string Instance = string.IsNullOrEmpty(TestHome) ? "" : "." + (uint)TestHome.ToLowerInvariant().GetHashCode();
         public static readonly string Bin = Path.Combine(Root, "bin");
         public static readonly string Cache = Path.Combine(Root, "cache");
         public static readonly string Logs = Path.Combine(Root, "logs");
@@ -122,6 +128,7 @@ namespace NasDrive
                     {
                         if (c.Drives == null) c.Drives = new List<DriveConfig>();
                         if (c.Syncs == null) c.Syncs = new List<SyncJob>();
+                        Organizer.Use(c.NasFolders);
                         return c;
                     }
                 }
