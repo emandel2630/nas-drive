@@ -10,7 +10,7 @@ if not exist dist mkdir dist
 
 "%CSC%" /nologo /target:winexe /optimize+ /out:dist\NasDrive.exe /win32manifest:src\app.manifest /win32icon:src\app.ico ^
   /r:System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll,System.Web.Extensions.dll,System.Security.dll,System.IO.Compression.dll,System.IO.Compression.FileSystem.dll ^
-  src\Core.cs src\Rclone.cs src\Ui.cs
+  src\Core.cs src\Files.cs src\Filter.cs src\Sync.cs src\Wsl.cs src\Smart.cs src\Rclone.cs src\Ui.cs src\SyncUi.cs src\SmartUi.cs
 if errorlevel 1 (popd & exit /b 1)
 echo Built dist\NasDrive.exe
 

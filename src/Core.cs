@@ -31,6 +31,8 @@ namespace NasDrive
         public bool AutoConnect { get; set; }
         public bool ReadOnly { get; set; }
         public int CacheGb { get; set; }
+        /// <summary>Also mount the drive inside running WSL distributions.</summary>
+        public bool InWsl { get; set; }
 
         public DriveConfig()
         {
@@ -40,6 +42,7 @@ namespace NasDrive
             FtpTls = "none";
             AutoConnect = true;
             CacheGb = 10;
+            InWsl = true;
         }
 
         public bool IsNative { get { return Protocol == "smb"; } }
@@ -81,7 +84,8 @@ namespace NasDrive
     public class AppConfig
     {
         public List<DriveConfig> Drives { get; set; }
-        public AppConfig() { Drives = new List<DriveConfig>(); }
+        public List<SyncJob> Syncs { get; set; }
+        public AppConfig() { Drives = new List<DriveConfig>(); Syncs = new List<SyncJob>(); }
     }
 
     public static class Paths
@@ -117,6 +121,7 @@ namespace NasDrive
                     if (c != null)
                     {
                         if (c.Drives == null) c.Drives = new List<DriveConfig>();
+                        if (c.Syncs == null) c.Syncs = new List<SyncJob>();
                         return c;
                     }
                 }

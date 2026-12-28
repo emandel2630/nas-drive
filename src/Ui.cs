@@ -23,7 +23,7 @@ namespace NasDrive
             using (Mutex mutex = new Mutex(true, "NasDrive.SingleInstance", out first))
             using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, "NasDrive.ShowWindow"))
             {
-                if (!first)
+                if (!first && Array.IndexOf(argv, "--render") < 0)
                 {
                     show.Set(); // bring the running copy to the front instead of starting a second one
                     return;
@@ -49,6 +49,21 @@ namespace NasDrive
                         sample.Protocol = proto;
                         Snapshot(new EditForm(sample, cfg.Drives, true), Path.Combine(dir, "edit-" + proto + ".png"));
                     }
+                    SyncJob job = new SyncJob();
+                    job.Name = "Pictures"; job.Local = Path.GetTempPath().TrimEnd('\\'); job.DriveId = sample.Id; job.Remote = "Photos\\Pictures";
+                    Snapshot(new SyncForm(job, cfg, true), Path.Combine(dir, "sync-edit.png"));
+                    cfg.Syncs.Add(job);
+                    Snapshot(new SyncPanelPreview(cfg), Path.Combine(dir, "sync-tab.png"));
+                    SyncPlan plan = new SyncPlan();
+                    SyncOp op = new SyncOp();
+                    op.Kind = OpKind.RemoveNas; op.Rel = "Old trip"; op.IsDir = true; op.Count = 12; op.Size = 5000000;
+                    plan.Ops.Add(op);
+                    plan.Removals = 12;
+                    Snapshot(new PlanForm(job, plan), Path.Combine(dir, "sync-plan.png"));
+                    sample.Letter = "B"; // not a real drive, so these only show their layout
+                    Snapshot(new SuggestForm(cfg, sample), Path.Combine(dir, "suggest.png"));
+                    Snapshot(new TidyForm(cfg, sample), Path.Combine(dir, "tidy.png"));
+                    Snapshot(new ChooseForm(Path.GetPathRoot(Environment.SystemDirectory) + "Windows\\Web", new string[] { "*.iso" }), Path.Combine(dir, "choose.png"));
                     return;
                 }
 
@@ -111,6 +126,16 @@ namespace NasDrive
         }
     }
 
+    /// <summary>Only for --render.</summary>
+    class SyncPanelPreview : Form
+    {
+        public SyncPanelPreview(AppConfig cfg)
+        {
+            Ui.Dialog(this, Program.AppName, 860, 300);
+            Controls.Add(new SyncPanel(cfg, new MountManager(), delegate { }));
+        }
+    }
+
     class MainForm : Form
     {
         readonly AppConfig config;
@@ -122,6 +147,7 @@ namespace NasDrive
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Dictionary<string, DriveStatus> lastStatus = new Dictionary<string, DriveStatus>();
         Button btnEdit, btnRemove, btnConnect, btnDisconnect, btnOpen, btnRefresh;
+        readonly SyncPanel syncs;
         bool exiting;
         bool installing;
 
@@ -135,7 +161,7 @@ namespace NasDrive
             Font = SystemFonts.MessageBoxFont;
             AutoScaleMode = AutoScaleMode.Font;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(760, 380);
+            ClientSize = new Size(860, 420);
             MinimumSize = new Size(560, 260);
 
             FlowLayoutPanel bar = new FlowLayoutPanel();
@@ -186,8 +212,18 @@ namespace NasDrive
             bottom.Controls.Add(startWithWindows, 0, 0);
             bottom.Controls.Add(status, 1, 0);
 
-            Controls.Add(list);
-            Controls.Add(bar);
+            syncs = new SyncPanel(config, manager, delegate(string title, string text)
+            {
+                if (!Visible) tray.ShowBalloonTip(5000, title, text, ToolTipIcon.Warning);
+            });
+            TabControl tabs = new TabControl();
+            tabs.Dock = DockStyle.Fill;
+            tabs.TabPages.Add("Drives");
+            tabs.TabPages.Add("Folder sync");
+            tabs.TabPages[0].Controls.Add(list);
+            tabs.TabPages[0].Controls.Add(bar);
+            tabs.TabPages[1].Controls.Add(syncs);
+            Controls.Add(tabs);
             Controls.Add(bottom);
 
             tray.Icon = Icon;
@@ -207,10 +243,34 @@ namespace NasDrive
             timer.Tick += delegate
             {
                 foreach (DriveConfig d in manager.Tick(config.Drives)) StartConnect(d, false);
+                syncs.Tick();
+                ShareWithWsl();
             };
             timer.Start();
 
             RefreshList();
+        }
+
+        DateTime nextWsl;
+        bool sharing;
+
+        /// <summary>WSL distributions come and go, so check once a minute that connected drives are visible in them.</summary>
+        async void ShareWithWsl()
+        {
+            if (sharing || exiting || DateTime.UtcNow < nextWsl) return;
+            List<string> letters = new List<string>();
+            foreach (DriveConfig d in config.Drives)
+                if (d.InWsl && manager.Get(d.Id).Status == DriveStatus.Connected) letters.Add(d.Letter);
+            if (letters.Count == 0) return;
+            sharing = true;
+            await Task.Run(delegate { try { foreach (string l in letters) Wsl.Mount(l); } catch (Exception) { } });
+            nextWsl = DateTime.UtcNow.AddMinutes(1);
+            sharing = false;
+        }
+
+        static void HideFromWsl(DriveConfig d)
+        {
+            try { if (d.InWsl) Wsl.Unmount(d.Letter); } catch (Exception) { }
         }
 
         Button MakeButton(string text, EventHandler onClick)
@@ -350,6 +410,7 @@ namespace NasDrive
         {
             DriveConfig d = Selected();
             if (d == null) return;
+            if (syncs.UsesDrive(d)) { Ui.Tell(this, "A folder sync uses this drive. Remove it on the Folder sync tab first."); return; }
             if (MessageBox.Show(this, "Remove \"" + d.Name + "\"? Nothing on the NAS is deleted.", Program.AppName,
                 MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             if (!await DisconnectAsync(d)) return;
@@ -435,7 +496,7 @@ namespace NasDrive
                     "Disconnect anyway? The uploads resume the next time this drive is connected.",
                     Program.AppName, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return false;
             }
-            await Task.Run(delegate { manager.Disconnect(d); });
+            await Task.Run(delegate { if (s.Status == DriveStatus.Connected) HideFromWsl(d); manager.Disconnect(d); });
             RefreshList();
             return true;
         }
@@ -501,9 +562,13 @@ namespace NasDrive
                 pending + " file(s) are still being uploaded to the NAS.\n\nExit anyway? The uploads resume the next time the drive is connected.",
                 Program.AppName, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
 
+            if (syncs.AnyRunning && !Ui.Ask(this, "A folder sync is running. Stop it and exit? The rest is done next time.")) return;
+
             exiting = true;
             timer.Stop();
             SetStatus("Disconnecting...");
+            syncs.StopAll();
+            for (int i = 0; i < 50 && syncs.AnyRunning; i++) await Task.Delay(200);
             await Task.Run(delegate
             {
                 List<Task> all = new List<Task>();
@@ -512,7 +577,7 @@ namespace NasDrive
                     DriveConfig d = d0;
                     MountState s = manager.Get(d.Id);
                     if (s.Status == DriveStatus.Disconnected && !s.Want) continue;
-                    all.Add(Task.Run(delegate { manager.Disconnect(d); }));
+                    all.Add(Task.Run(delegate { if (s.Status == DriveStatus.Connected) HideFromWsl(d); manager.Disconnect(d); }));
                 }
                 Task.WaitAll(all.ToArray(), 15000);
             });
@@ -567,6 +632,7 @@ namespace NasDrive
         readonly ComboBox letter = new ComboBox();
         readonly CheckBox auto = new CheckBox();
         readonly CheckBox readOnly = new CheckBox();
+        readonly CheckBox inWsl = new CheckBox();
         readonly NumericUpDown cache = new NumericUpDown();
         readonly Button test = new Button();
         readonly Label testResult = new Label();
@@ -652,6 +718,10 @@ namespace NasDrive
             AddRow("Local cache limit (GB)", cache);
             AddRow("", auto);
             AddRow("", readOnly);
+            inWsl.Text = "Also show it inside WSL (Z: becomes /mnt/z)";
+            inWsl.AutoSize = true;
+            AddRow("", inWsl);
+            ShowRow(inWsl, Wsl.Distros().Count > 0);
 
             FlowLayoutPanel buttons = new FlowLayoutPanel();
             buttons.AutoSize = true;
@@ -697,6 +767,7 @@ namespace NasDrive
             selfSigned.Checked = drive.AllowSelfSigned;
             auto.Checked = drive.AutoConnect;
             readOnly.Checked = drive.ReadOnly;
+            inWsl.Checked = drive.InWsl;
             cache.Value = Math.Min(cache.Maximum, Math.Max(cache.Minimum, drive.CacheGb));
 
             for (char c = 'Z'; c >= 'D'; c--)
@@ -813,6 +884,7 @@ namespace NasDrive
             d.Letter = letter.SelectedItem.ToString().Substring(0, 1);
             d.AutoConnect = auto.Checked;
             d.ReadOnly = readOnly.Checked;
+            d.InWsl = inWsl.Checked;
             d.CacheGb = (int)cache.Value;
             return true;
         }
