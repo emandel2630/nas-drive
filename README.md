@@ -62,7 +62,6 @@ not kept. Connected drives also appear inside running distributions, `Z:` as `/m
 ## Test
 
 `tests\sync.cmd [NAS folder] [PC folder]` tests the sync, suggestion and tidy rules in temporary folders.
-Run it and `build.cmd` from a Windows folder: from a `\\wsl.localhost` path, `pushd` briefly takes over a drive letter.
 
 
 `tests\smoke.cmd [\\server\share]` serves a temp folder over WebDAV/SFTP/FTP with rclone and runs
