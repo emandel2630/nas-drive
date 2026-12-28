@@ -8,7 +8,7 @@ set CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
 if not exist "%CSC%" (echo Could not find %CSC% & popd & exit /b 1)
 if not exist dist mkdir dist
 
-"%CSC%" /nologo /target:winexe /optimize+ /out:dist\NasDrive.exe /win32manifest:src\app.manifest ^
+"%CSC%" /nologo /target:winexe /optimize+ /out:dist\NasDrive.exe /win32manifest:src\app.manifest /win32icon:src\app.ico ^
   /r:System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll,System.Web.Extensions.dll,System.Security.dll,System.IO.Compression.dll,System.IO.Compression.FileSystem.dll ^
   src\Core.cs src\Rclone.cs src\Ui.cs
 if errorlevel 1 (popd & exit /b 1)
